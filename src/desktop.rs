@@ -154,10 +154,10 @@ fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let pixels = dib.get(header..header + width * height * 4)?;
-    let opaque = pixels.chunks_exact(4).all(|p| p[3] == 0);
+    let opaque = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
     let mut rgba = Vec::with_capacity(pixels.len());
     for row in pixels.chunks_exact(width * 4).rev() {
-        for p in row.chunks_exact(4) {
+        for p in row.as_chunks::<4>().0 {
             rgba.extend_from_slice(&[p[2], p[1], p[0], if opaque { 255 } else { p[3] }]);
         }
     }
@@ -221,4 +221,39 @@ fn adler32(data: &[u8]) -> u32 {
         b = (b + a) % 65521;
     }
     (b << 16) | a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dib_icon_becomes_png_with_rows_flipped() {
+        // 2x2 크기의 32비트 아이콘. DIB는 아래 줄부터 BGRA 순서로 저장한다.
+        let mut dib = Vec::new();
+        dib.extend_from_slice(&40u32.to_le_bytes()); // 머리말 크기
+        dib.extend_from_slice(&2u32.to_le_bytes()); // 너비
+        dib.extend_from_slice(&4u32.to_le_bytes()); // 높이 (투명 마스크 몫까지 두 배)
+        dib.extend_from_slice(&1u16.to_le_bytes());
+        dib.extend_from_slice(&32u16.to_le_bytes()); // 색상 비트 수
+        dib.extend_from_slice(&[0u8; 24]);
+        dib.extend_from_slice(&[0, 0, 255, 255, 255, 0, 0, 255]); // 아래 줄: 빨강, 파랑
+        dib.extend_from_slice(&[0, 255, 0, 255, 255, 255, 255, 128]); // 위 줄: 초록, 반투명 흰색
+
+        let png = dib_to_png(&dib).expect("32비트 아이콘은 변환되어야 한다");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(icon_width(&png), Some(2));
+        // 서명(8) + IHDR(25) + IDAT 머리말(8) + zlib 머리말(2) + 블록 머리말(5) 다음이 픽셀 데이터
+        let pixels = &png[48..66];
+        let expected = [
+            0, 0, 255, 0, 255, 255, 255, 255, 128, // 위 줄: 초록, 반투명 흰색
+            0, 255, 0, 0, 255, 0, 0, 255, 255, // 아래 줄: 빨강, 파랑
+        ];
+        assert_eq!(pixels, expected);
+    }
+
+    #[test]
+    fn exec_value_is_quoted() {
+        assert_eq!(quote_exec("/opt/my app/$x"), "\"/opt/my app/\\$x\"");
+    }
 }

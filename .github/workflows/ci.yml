@@ -21,6 +21,9 @@ jobs:
       - name: 실행 확인
         run: ./target/release/kakaotalk-ubuntu help
 
+      - name: 테스트
+        run: cargo test --locked
+
       - name: Clippy
         run: |
           rustup component add clippy
