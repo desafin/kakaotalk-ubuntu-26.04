@@ -136,7 +136,7 @@ fn grab(conn: &RustConnection, window: Window, composite: bool) -> Fallible<Opti
 
 /// X 서버가 주는 픽셀은 파랑, 초록, 빨강, 안 쓰는 바이트 순서다.
 fn bgrx_to_rgb(data: &[u8]) -> Vec<u8> {
-    data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect()
+    data.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect()
 }
 
 fn save_png(path: &Path, image: &Image) -> Fallible<()> {
