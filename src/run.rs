@@ -5,10 +5,12 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus};
-use std::thread::sleep;
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use crate::Result;
+use crate::clipboard;
+use crate::crash;
 use crate::desktop;
 use crate::installer;
 use crate::korean;
@@ -31,10 +33,16 @@ pub fn run() -> Result<()> {
     let not_installed =
         "카카오톡이 설치되어 있지 않습니다. 먼저 실행하세요: kakaotalk-ubuntu install <KakaoTalk_Setup.exe>";
     let wine = Wine::locate(&paths).ok_or(not_installed)?;
+    // 한글 입력에 필요한 XIM 서버가 없으면 먼저 되살린다. 이미 떠 있는 카카오톡에도 적용된다.
+    let xim_note = korean::revive_xim();
     let session = Session::open(paths, wine);
     let exe = installer::find_app(&session.paths.prefix()).ok_or(not_installed)?;
 
     fs::create_dir_all(&session.paths.state).map_err(|e| format!("상태 폴더 생성 실패: {e}"))?;
+    if let Some(note) = &xim_note {
+        eprintln!("{note}");
+        log_line(&session.paths.log(), note);
+    }
     let lock = File::options()
         .create(true)
         .write(true)
@@ -62,6 +70,15 @@ pub fn run() -> Result<()> {
         prefix::link_fonts(&session, fonts.as_ref());
     }
     rotate_log(&session.paths.log());
+
+    // 카카오톡이 떠 있는 동안 클립보드의 PNG 이미지를 붙여넣을 수 있는 형식으로 바꿔 준다.
+    let log = session.paths.log();
+    thread::spawn(move || {
+        let report = |message: &str| log_line(&log, message);
+        if let Err(error) = clipboard::run(&report) {
+            report(&format!("클립보드 이미지 변환을 멈춥니다: {error}"));
+        }
+    });
     supervise(&session, &exe)
 }
 
@@ -123,12 +140,15 @@ fn supervise(session: &Session, exe: &Path) -> Result<()> {
             return Ok(());
         }
 
+        let scene = crash::scene(&session.paths);
         // 크래시 정보가 로그에 다 적힐 시간을 준 뒤 남은 프로세스를 정리한다.
         if !session.wait_idle(Duration::from_secs(15)) {
             session.kill();
         }
-        let reason = crash_reason(&log, log_offset).unwrap_or_else(|| describe(status));
+        let run_log = read_run_log(&log, log_offset);
+        let reason = crash_reason(&String::from_utf8_lossy(&run_log)).unwrap_or_else(|| describe(status));
         log_line(&log, &format!("비정상 종료 ({}초 실행): {reason}", ran.as_secs()));
+        crash::record(session, exe, scene, ran, describe(status), reason.clone(), &run_log);
 
         let give_up = if ran < EARLY_EXIT {
             early_failures += 1;
@@ -160,33 +180,35 @@ fn describe(status: ExitStatus) -> String {
     }
 }
 
-/// 이번 실행 구간의 로그에서 크래시 원인 줄을 찾는다.
-fn crash_reason(log: &Path, offset: u64) -> Option<String> {
+/// 이번 실행 구간의 로그. 아주 길면 끝부분만 읽는다.
+fn read_run_log(log: &Path, offset: u64) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if let Ok(mut file) = File::open(log) {
+        let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        let start = offset.max(len.saturating_sub(512 * 1024));
+        if file.seek(SeekFrom::Start(start)).is_ok() {
+            let _ = file.read_to_end(&mut bytes);
+        }
+    }
+    bytes
+}
+
+/// 로그에서 크래시 원인 줄을 찾는다.
+fn crash_reason(run_log: &str) -> Option<String> {
     const MARKERS: &[&str] = &[
         "Unhandled exception",
         "Unhandled page fault",
         "_wassert",
         "abnormal program termination",
     ];
-    let mut file = File::open(log).ok()?;
-    let len = file.metadata().ok()?.len();
-    // 한 번 실행한 로그가 아주 길면 끝부분만 본다.
-    let start = offset.max(len.saturating_sub(512 * 1024));
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    String::from_utf8_lossy(&bytes)
+    run_log
         .lines()
         .find(|line| MARKERS.iter().any(|marker| line.contains(marker)))
         .map(|line| line.trim().chars().take(240).collect())
 }
 
 fn log_line(log: &Path, message: &str) {
-    let time = Command::new("date")
-        .arg("+%F %T")
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .unwrap_or_default();
+    let time = crate::date(&["+%F %T"]);
     if let Ok(mut file) = File::options().create(true).append(true).open(log) {
         let _ = writeln!(file, "=== [{time}] {message} ===");
     }
@@ -201,4 +223,19 @@ fn rotate_log(log: &Path) {
 fn notify(message: &str) {
     eprintln!("{message}");
     let _ = Command::new("notify-send").args(["-a", "KakaoTalk", "카카오톡", message]).status();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crash_reason_is_the_first_marker_line() {
+        let log = "0024:err:ole:something\n  0114:err:seh:NtRaiseException Unhandled exception code c0000005 flags 0\nlater";
+        assert_eq!(
+            crash_reason(log).as_deref(),
+            Some("0114:err:seh:NtRaiseException Unhandled exception code c0000005 flags 0")
+        );
+        assert_eq!(crash_reason("pci id for fd 18: 10de:2216"), None);
+    }
 }

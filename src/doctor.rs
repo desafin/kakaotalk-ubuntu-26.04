@@ -5,6 +5,7 @@ use std::fs;
 use std::process::Command;
 
 use crate::Result;
+use crate::crash;
 use crate::installer;
 use crate::korean;
 use crate::paths::Paths;
@@ -63,34 +64,35 @@ pub fn report() -> Result<()> {
         ),
     }
 
+    // Wine은 XIM으로만 입력기와 통신하므로, 입력기 프로세스가 아니라 XIM 서버가 살아 있는지를 본다.
     let running_im = korean::running_input_method();
-    match (korean::xmodifiers(), running_im) {
-        (Some(value), Some(im)) => {
-            let matches = value == format!("@im={im}");
-            let detail = if matches {
-                format!("{im} (XMODIFIERS={value})")
-            } else {
-                format!("실행 중인 입력기는 {im} 인데 XMODIFIERS={value} 입니다. 한글 입력이 안 될 수 있습니다.")
+    let im_name = running_im.unwrap_or("없음");
+    match korean::xim_servers() {
+        Some(servers) if !servers.is_empty() => check(
+            true,
+            "입력기",
+            format!(
+                "{im_name} (XIM 서버: {}, XMODIFIERS={})",
+                servers.join(", "),
+                korean::xmodifiers().unwrap_or_default()
+            ),
+        ),
+        Some(_) => {
+            let fix = match running_im {
+                Some("fcitx") => "fcitx5 -rd  (런처로 카카오톡을 실행하면 알아서 다시 시작합니다)",
+                Some("ibus") => "setsid -f /usr/libexec/ibus-x11",
+                Some(_) => "입력기를 다시 시작하세요.",
+                None => "입력기(fcitx5, ibus, kime, nimf)를 실행하세요.",
             };
-            check(matches, "입력기", detail);
+            check(
+                false,
+                "입력기",
+                format!(
+                    "{im_name} — 살아 있는 XIM 서버가 없어 한글을 입력할 수 없습니다.\n       해결: {fix}"
+                ),
+            );
         }
-        (Some(value), None) => check(
-            false,
-            "입력기",
-            format!("XMODIFIERS={value} 이지만 실행 중인 입력기를 찾지 못했습니다."),
-        ),
-        (None, _) => check(
-            false,
-            "입력기",
-            "실행 중인 입력기(fcitx5, ibus, kime, nimf)가 없습니다. 한글을 입력할 수 없습니다.".into(),
-        ),
-    }
-    if running_im == Some("ibus") && !korean::process_running("ibus-x11") {
-        check(
-            false,
-            "ibus XIM 서버",
-            "ibus-x11 이 꺼져 있습니다. 해결: setsid -f /usr/libexec/ibus-x11".into(),
-        );
+        None => check(false, "입력기", "X 서버에 연결하지 못해 확인하지 못했습니다.".into()),
     }
 
     println!("\n== 화면 ==");
@@ -131,13 +133,36 @@ pub fn report() -> Result<()> {
     let prefix = paths.prefix();
     println!("       프리픽스: {}", prefix.display());
     match installer::find_app(&prefix) {
-        Some(exe) => check(true, "카카오톡", exe.display().to_string()),
+        Some(exe) => {
+            let version = installer::app_version(&exe).unwrap_or_else(|| "버전 확인 실패".into());
+            check(true, "카카오톡", format!("{version} ({})", exe.display()));
+        }
         None => check(false, "카카오톡", "설치되어 있지 않습니다. kakaotalk-ubuntu install <KakaoTalk_Setup.exe>".into()),
     }
+    let crashes = crash::history(&paths);
+    let (history_path, crash_dir) = (paths.crash_history(), paths.crash_dir());
     if let Some(wine) = wine {
         let session = Session::open(paths, wine);
         println!("       실행 중: {}", if session.server_running() { "예" } else { "아니오" });
         println!("       로그: {}", session.paths.log().display());
+    }
+
+    println!("\n== 크래시 이력 ==");
+    // 시각은 `2026-12-29 20:15:30` 형식이라 글자 순서로 비교할 수 있다.
+    let week_ago = crate::date(&["-d", "7 days ago", "+%F %T"]);
+    let recent = crashes.iter().filter(|crash| crash.time >= week_ago).count();
+    if crashes.is_empty() {
+        check(true, "크래시", "기록 없음".into());
+    } else {
+        check(recent == 0, "크래시", format!("최근 7일 {recent}번, 전체 {}번", crashes.len()));
+        for crash in crashes.iter().rev().take(5) {
+            println!(
+                "       {}  {}초 실행  카카오톡 {}  {}",
+                crash.time, crash.ran_secs, crash.app_version, crash.reason
+            );
+        }
+        println!("       이력: {}", history_path.display());
+        println!("       크래시별 로그: {}", crash_dir.display());
     }
 
     println!();

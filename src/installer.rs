@@ -114,6 +114,23 @@ pub fn find_app(prefix: &Path) -> Option<PathBuf> {
         .or_else(|| search(&drive_c, 0))
 }
 
+/// 설치된 카카오톡의 버전 (예: 26.11.0.5380). 자동 업데이트로 바뀌므로 크래시 기록에 함께 남긴다.
+pub fn app_version(exe: &Path) -> Option<String> {
+    file_version(&fs::read(exe).ok()?)
+}
+
+/// PE 버전 리소스의 고정 정보(VS_FIXEDFILEINFO)에서 파일 버전을 읽는다.
+fn file_version(data: &[u8]) -> Option<String> {
+    // 서명 0xFEEF04BD 와 구조체 버전 1.0
+    const SIGNATURE: [u8; 8] = [0xBD, 0x04, 0xEF, 0xFE, 0x00, 0x00, 0x01, 0x00];
+    let at = data.windows(SIGNATURE.len()).position(|window| window == SIGNATURE)?;
+    let word = |offset: usize| {
+        data.get(at + offset..at + offset + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    };
+    // 32비트 값 두 개(상위, 하위)에 16비트씩 네 자리가 들어 있다.
+    Some(format!("{}.{}.{}.{}", word(10)?, word(8)?, word(14)?, word(12)?))
+}
+
 /// 알려진 위치에 없을 때를 위한 탐색. Windows 시스템 폴더는 건너뛴다.
 fn search(dir: &Path, depth: usize) -> Option<PathBuf> {
     if depth > 8 {
@@ -133,4 +150,20 @@ fn search(dir: &Path, depth: usize) -> Option<PathBuf> {
         }
     }
     subdirs.into_iter().find_map(|subdir| search(&subdir, depth + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_version_is_read_from_fixed_info() {
+        let mut data = vec![0u8; 100];
+        data.extend_from_slice(&0xFEEF_04BDu32.to_le_bytes());
+        data.extend_from_slice(&0x0001_0000u32.to_le_bytes());
+        data.extend_from_slice(&((26u32 << 16) | 11).to_le_bytes());
+        data.extend_from_slice(&5380u32.to_le_bytes());
+        assert_eq!(file_version(&data).as_deref(), Some("26.11.0.5380"));
+        assert_eq!(file_version(&data[..106]), None);
+    }
 }

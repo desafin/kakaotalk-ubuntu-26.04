@@ -2,9 +2,15 @@
 
 use std::collections::BTreeSet;
 use std::env;
+use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::Duration;
+
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 
 use crate::Result;
 use crate::paths::Paths;
@@ -69,13 +75,86 @@ pub fn running_input_method() -> Option<&'static str> {
     }
 }
 
-/// Wine은 XIM으로만 입력기와 통신하므로 `XMODIFIERS`가 맞아야 한글이 입력된다.
-/// 세션이 이미 정해 둔 값이 있으면 따르고, 없으면 실행 중인 입력기에 맞춘다.
+/// Wine은 XIM으로만 입력기와 통신하므로 `XMODIFIERS`가 살아 있는 XIM 서버를 가리켜야 한글이 입력된다.
+/// 세션이 정해 둔 값이 살아 있는 서버를 가리키면 따르고, 아니면 살아 있는 서버에 맞춘다.
 pub fn xmodifiers() -> Option<String> {
-    env::var("XMODIFIERS")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .or_else(|| running_input_method().map(|im| format!("@im={im}")))
+    let session = env::var("XMODIFIERS").ok().filter(|value| !value.is_empty());
+    choose_xmodifiers(session, &xim_servers().unwrap_or_default(), running_input_method())
+}
+
+fn choose_xmodifiers(session: Option<String>, servers: &[String], running: Option<&str>) -> Option<String> {
+    let alive = |value: &String| {
+        value.strip_prefix("@im=").is_some_and(|name| servers.iter().any(|server| server == name))
+    };
+    if session.as_ref().is_some_and(alive) {
+        return session;
+    }
+    if let Some(server) = servers.first() {
+        return Some(format!("@im={server}"));
+    }
+    // XIM 서버를 확인하지 못했으면 세션 값이나 실행 중인 입력기 이름으로 짐작한다.
+    session.or_else(|| running.map(|im| format!("@im={im}")))
+}
+
+/// 지금 X 서버에 살아 있는 XIM 서버 이름들. X 서버에 연결하지 못하면 None.
+///
+/// 입력기 프로세스가 떠 있어도 XIM 서버는 없을 수 있고, 서버 이름도 입력기 이름과 다를 수 있다.
+/// (fcitx5는 자기 환경의 `XMODIFIERS`에 적힌 이름으로 등록한다.) 그래서 프로세스가 아니라
+/// 등록된 서버를 직접 본다. 루트 창의 `XIM_SERVERS`에는 이미 꺼진 서버도 남아 있으므로
+/// 선택 소유자가 있는 것만 센다.
+pub fn xim_servers() -> Option<Vec<String>> {
+    let query = || -> std::result::Result<Vec<String>, Box<dyn Error>> {
+        let (conn, screen) = x11rb::connect(None)?;
+        let root = conn.setup().roots[screen].root;
+        let property = conn.intern_atom(false, b"XIM_SERVERS")?.reply()?.atom;
+        let reply = conn.get_property(false, root, property, AtomEnum::ATOM, 0, 1024)?.reply()?;
+        let mut names = Vec::new();
+        for atom in reply.value32().into_iter().flatten() {
+            if conn.get_selection_owner(atom)?.reply()?.owner == x11rb::NONE {
+                continue;
+            }
+            let name = conn.get_atom_name(atom)?.reply()?.name;
+            if let Some(name) = String::from_utf8_lossy(&name).strip_prefix("@server=") {
+                names.push(name.to_string());
+            }
+        }
+        Ok(names)
+    };
+    query().ok()
+}
+
+/// XIM 서버가 하나도 없으면 되살려 본다. 한 일이나 알릴 문제가 있으면 그 내용을 돌려준다.
+///
+/// GNOME에서는 fcitx5가 뜰 때 `ibus-x11`이 같은 서버 이름을 잠깐 쥐고 있어서 fcitx5의 XIM 등록이
+/// 실패하고, 곧 `ibus-x11`도 꺼져 XIM 서버가 아예 없는 상태가 되곤 한다. fcitx5를 다시 시작하면
+/// 등록된다. Wine은 XIM 서버가 나중에 생겨도 알아서 연결하므로 실행 중인 카카오톡에도 적용된다.
+pub fn revive_xim() -> Option<String> {
+    let missing = || xim_servers().is_some_and(|servers| servers.is_empty());
+    if !missing() {
+        return None;
+    }
+    if !process_running("fcitx5") {
+        return Some("XIM 서버가 없어 한글을 입력할 수 없습니다. 확인: kakaotalk-ubuntu doctor".into());
+    }
+    // `--print-reply`가 없으면 dbus-send 는 메서드 호출이 아니라 시그널을 보낸다.
+    let restarted = Command::new("dbus-send")
+        .args(["--session", "--print-reply", "--dest=org.fcitx.Fcitx5", "/controller"])
+        .arg("org.fcitx.Fcitx.Controller1.Restart")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    // fcitx5는 뜬 뒤에도 XIM 등록을 3초까지 다시 시도한다.
+    for _ in 0..50 {
+        if !restarted {
+            break;
+        }
+        sleep(Duration::from_millis(100));
+        if !missing() {
+            return Some("XIM 서버가 없어서 fcitx5를 다시 시작해 한글 입력을 연결했습니다.".into());
+        }
+    }
+    Some("fcitx5의 XIM 서버를 되살리지 못했습니다. 한글을 입력할 수 없습니다. 직접 해 보세요: fcitx5 -rd".into())
 }
 
 pub fn process_running(name: &str) -> bool {
@@ -184,4 +263,27 @@ pub fn detect_dpi() -> u32 {
     };
     let dpi = from_xrdb.or_else(from_gsettings).unwrap_or(96.0);
     (dpi.round() as u32).clamp(96, 288)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choose(session: Option<&str>, servers: &[&str], running: Option<&str>) -> Option<String> {
+        let servers: Vec<String> = servers.iter().map(|name| name.to_string()).collect();
+        choose_xmodifiers(session.map(String::from), &servers, running)
+    }
+
+    #[test]
+    fn xmodifiers_follows_live_xim_server() {
+        // fcitx5가 "ibus"라는 이름으로 등록한 경우: 세션 값이 맞으므로 그대로 둔다.
+        assert_eq!(choose(Some("@im=ibus"), &["ibus"], Some("fcitx")).as_deref(), Some("@im=ibus"));
+        // 세션 값이 가리키는 서버가 없으면 살아 있는 서버로 바꾼다.
+        assert_eq!(choose(Some("@im=ibus"), &["fcitx"], Some("fcitx")).as_deref(), Some("@im=fcitx"));
+        assert_eq!(choose(None, &["kime"], None).as_deref(), Some("@im=kime"));
+        // 살아 있는 서버가 없으면 세션 값, 그것도 없으면 실행 중인 입력기 이름.
+        assert_eq!(choose(Some("@im=ibus"), &[], Some("fcitx")).as_deref(), Some("@im=ibus"));
+        assert_eq!(choose(None, &[], Some("fcitx")).as_deref(), Some("@im=fcitx"));
+        assert_eq!(choose(None, &[], None), None);
+    }
 }

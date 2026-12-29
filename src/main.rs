@@ -3,6 +3,8 @@
 //! Wine 런타임과 한글 환경(로케일, 글꼴, 입력기)을 알아서 준비하고,
 //! 카카오톡을 설치·실행·감시한다.
 
+mod clipboard;
+mod crash;
 mod desktop;
 mod doctor;
 mod installer;
@@ -10,12 +12,13 @@ mod korean;
 mod paths;
 mod prefix;
 mod run;
+mod screenshot;
 mod session;
 mod wine;
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use paths::Paths;
 use session::Session;
@@ -32,7 +35,8 @@ Ubuntu 26.04용 카카오톡 런처 (비공식)
         --silent  설치 화면 없이 설치합니다.
   kakaotalk-ubuntu run        카카오톡을 실행합니다. 비정상 종료되면 다시 실행합니다.
   kakaotalk-ubuntu stop       카카오톡을 종료합니다.
-  kakaotalk-ubuntu doctor     한글·입력기·Wine 환경을 점검합니다.
+  kakaotalk-ubuntu doctor     한글·입력기·Wine 환경과 크래시 이력을 점검합니다.
+  kakaotalk-ubuntu screenshot 카카오톡 창을 PNG로 저장합니다. (문제 상황 기록용)
   kakaotalk-ubuntu uninstall --yes
         카카오톡과 이 PC에 저장된 대화 데이터를 모두 삭제합니다.
 ";
@@ -44,6 +48,7 @@ fn main() -> ExitCode {
         Some("run") => run::run(),
         Some("stop") => stop(),
         Some("doctor") => doctor::report(),
+        Some("screenshot") => screenshot::command(),
         Some("uninstall") => uninstall(&args[1..]),
         Some("help" | "--help" | "-h") | None => {
             print!("{USAGE}");
@@ -58,6 +63,15 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `date` 명령의 출력. 현지 시각을 형식에 맞춰 얻는 데 쓴다. (예: `date(&["+%F %T"])`)
+pub fn date(args: &[&str]) -> String {
+    Command::new("date")
+        .args(args)
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default()
 }
 
 fn install(args: &[String]) -> Result<()> {

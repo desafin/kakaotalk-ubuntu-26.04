@@ -1,7 +1,10 @@
 //! 런처가 쓰는 폴더 위치 (XDG 규칙).
 
 use std::env;
-use std::path::PathBuf;
+use std::fs::DirBuilder;
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 
 use crate::Result;
 
@@ -66,6 +69,20 @@ impl Paths {
         self.state.join("run.lock")
     }
 
+    /// 크래시마다 한 줄씩 쌓이는 이력
+    pub fn crash_history(&self) -> PathBuf {
+        self.state.join("crashes.tsv")
+    }
+
+    /// 크래시별 로그와 그때 남아 있던 창의 스크린샷
+    pub fn crash_dir(&self) -> PathBuf {
+        self.state.join("crashes")
+    }
+
+    pub fn screenshot_dir(&self) -> PathBuf {
+        self.state.join("screenshots")
+    }
+
     pub fn desktop_entry(&self) -> PathBuf {
         let base = env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -73,4 +90,9 @@ impl Paths {
             .unwrap_or_else(|| self.home.join(".local/share"));
         base.join("applications").join(format!("{APP}.desktop"))
     }
+}
+
+/// 본인만 볼 수 있는 폴더를 만든다. 대화 내용이 찍힌 스크린샷이 들어갈 수 있는 곳에 쓴다.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
