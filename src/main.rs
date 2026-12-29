@@ -24,7 +24,7 @@ use wine::Wine;
 pub type Result<T> = std::result::Result<T, String>;
 
 const USAGE: &str = "\
-리눅스용 카카오톡 런처
+Ubuntu 26.04용 카카오톡 런처 (비공식)
 
 사용법:
   kakaotalk-ubuntu install <KakaoTalk_Setup.exe> [--silent]

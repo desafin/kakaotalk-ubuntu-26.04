@@ -1,0 +1,44 @@
+name: Release
+
+# v0.1.0 같은 태그를 올리면 실행 파일을 빌드해 GitHub Releases에 올린다.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 태그와 Cargo.toml 버전이 같은지 확인
+        run: |
+          version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[0].version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::태그($GITHUB_REF_NAME)와 Cargo.toml 버전(v$version)이 다릅니다."
+            exit 1
+          fi
+
+      - name: 빌드
+        run: cargo build --locked --release
+
+      - name: 묶음 만들기
+        run: |
+          name="kakaotalk-ubuntu-$GITHUB_REF_NAME-x86_64"
+          mkdir "$name"
+          cp target/release/kakaotalk-ubuntu README.md LICENSE "$name/"
+          # tar 로 묶어야 내려받은 뒤에도 실행 권한이 유지된다.
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: 릴리스 만들기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "kakaotalk-ubuntu-$GITHUB_REF_NAME-x86_64.tar.gz" SHA256SUMS \
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

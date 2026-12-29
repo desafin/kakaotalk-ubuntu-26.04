@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # 런처의 대상 환경과 같은 Ubuntu 26.04에서 빌드한다.
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 빌드
+        run: cargo build --locked --release
+
+      - name: 실행 확인
+        run: ./target/release/kakaotalk-ubuntu help
+
+      - name: Clippy
+        run: |
+          rustup component add clippy
+          cargo clippy --locked --release -- -D warnings
