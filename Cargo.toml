@@ -1,6 +1,6 @@
 [package]
 name = "kakaotalk-ubuntu"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Ubuntu 26.04용 비공식 카카오톡 런처 (Wine 자동 준비, 한글 환경 자동 설정)"
 repository = "https://github.com/desafin/kakaotalk-ubuntu-26.04"

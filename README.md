@@ -20,11 +20,24 @@ Wine과 한글 환경(로케일, 글꼴, 입력기)을 런처가 알아서 준�
 ## 확인한 환경
 
 Ubuntu 26.04.1 LTS, GNOME(Wayland 세션, 카카오톡은 XWayland), fcitx5, 카카오톡 Qt6 버전(2026년 12월 설치 파일).
+이 환경에서 설치, 로그인, 채팅창 한글 입력까지 확인했습니다.
 다른 배포판이나 버전에서는 시험하지 않았습니다.
 
-## 빌드
+## 내려받기
 
-Rust(cargo)와 C 컴파일러가 필요합니다.
+[Releases](https://github.com/desafin/kakaotalk-ubuntu-26.04/releases/latest)에서 `kakaotalk-ubuntu-<버전>-x86_64.tar.gz`를 받습니다. 실행 파일 하나로 되어 있습니다.
+
+```bash
+tar -xzf kakaotalk-ubuntu-*-x86_64.tar.gz
+install -Dm755 kakaotalk-ubuntu-*-x86_64/kakaotalk-ubuntu ~/.local/bin/kakaotalk-ubuntu
+~/.local/bin/kakaotalk-ubuntu
+```
+
+앱 메뉴의 "카카오톡"은 이 실행 파일의 위치를 가리킵니다. 그래서 내려받은 폴더에서 바로 실행하지 않고 지우지 않을 곳(`~/.local/bin`)에 옮겨 둡니다.
+
+## 소스에서 빌드
+
+Rust(cargo)와 C 컴파일러가 필요합니다. 빌드한 실행 파일은 `target/release/kakaotalk-ubuntu`입니다.
 
 ```bash
 sudo apt install cargo gcc
@@ -36,7 +49,7 @@ cargo build --release
 카카오톡 공식 사이트에서 Windows용 설치 파일(`KakaoTalk_Setup.exe`)을 받아 둔 뒤 런처를 실행합니다.
 
 ```bash
-./target/release/kakaotalk-ubuntu
+~/.local/bin/kakaotalk-ubuntu
 ```
 
 - **처음 실행** — 설치 창이 뜹니다. 내려받기 폴더에서 설치 파일을 찾았으면 `이 파일로 설치`를, 다른 곳에 있으면 `다른 파일 고르기`를 누릅니다. Wine 내려받기, 프리픽스 생성, 카카오톡 설치까지 진행 창에 표시되고, 끝나면 카카오톡이 바로 뜹니다.
@@ -47,7 +60,7 @@ cargo build --release
 터미널에서 설치하려면 설치 파일을 직접 넘깁니다.
 
 ```bash
-./target/release/kakaotalk-ubuntu install ~/Downloads/KakaoTalk_Setup.exe --silent
+~/.local/bin/kakaotalk-ubuntu install ~/Downloads/KakaoTalk_Setup.exe --silent
 ```
 
 | 명령 | 설명 |
@@ -73,7 +86,6 @@ cargo build --release
 
 ## 알려진 제한
 
-- **한글 입력은 확인 중입니다.** 입력기 연결 설정은 자동으로 하지만, 채팅창에서 한글 조합이 매끄럽게 되는지는 아직 확인하지 못했습니다.
 - 설치 창은 Ubuntu 데스크톱에 기본으로 들어 있는 `zenity`로 띄웁니다. 없으면 `sudo apt install zenity`로 설치하거나 터미널의 `install` 명령을 쓰세요. 설치 파일을 창에 끌어다 놓는 방식은 아직 지원하지 않습니다.
 - 화면 없는 설치에서도 카카오톡 설치 프로그램의 관리자 권한 안내 창이 한 번 뜹니다. `확인`을 눌러야 설치가 이어집니다.
 - 스크린샷에는 대화 내용이 그대로 찍힙니다. 파일은 본인만 읽을 수 있게 저장하지만, 남에게 보낼 때는 내용을 확인하세요.
