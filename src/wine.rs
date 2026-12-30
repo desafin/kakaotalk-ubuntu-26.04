@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Result;
 use crate::paths::Paths;
+use crate::report::Reporter;
 
 /// 32비트 프로그램(카카오톡 설치 프로그램)을 32비트 리눅스 라이브러리 없이 돌릴 수 있는 wow64 빌드.
 pub const WINE_NAME: &str = "wine-11.9-amd64-wow64";
@@ -54,7 +55,7 @@ impl Wine {
     }
 
     /// 준비된 Wine이 없으면 내려받아 설치한다.
-    pub fn ensure(paths: &Paths) -> Result<Wine> {
+    pub fn ensure(paths: &Paths, report: &mut Reporter) -> Result<Wine> {
         if let Some(wine) = Wine::locate(paths) {
             return Ok(wine);
         }
@@ -68,14 +69,14 @@ impl Wine {
         fs::create_dir_all(&paths.cache).map_err(|e| format!("캐시 폴더 생성 실패: {e}"))?;
         let archive = paths.cache.join(format!("{WINE_NAME}.tar.xz"));
         if !(archive.is_file() && sha256_file(&archive)? == WINE_SHA256) {
-            download(WINE_URL, &archive, WINE_SHA256)?;
+            download(WINE_URL, &archive, WINE_SHA256, report)?;
         }
 
         let root = paths.wine_dir();
         fs::create_dir_all(&root).map_err(|e| format!("Wine 폴더 생성 실패: {e}"))?;
         let partial = root.join(format!(".{WINE_NAME}.partial"));
         let _ = fs::remove_dir_all(&partial);
-        eprintln!("Wine 압축을 푸는 중...");
+        report.step("Wine 압축을 푸는 중...")?;
         extract(&archive, &partial)?;
 
         // 압축 안의 최상위 폴더 이름과 상관없이 bin/wine 이 든 폴더를 찾는다.
@@ -109,7 +110,26 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn download(url: &str, dest: &Path, expected_sha256: &str) -> Result<()> {
+fn download(url: &str, dest: &Path, expected_sha256: &str, report: &mut Reporter) -> Result<()> {
+    let partial = dest.with_extension("part");
+    let result = fetch(url, &partial, report).and_then(|actual| {
+        if actual == expected_sha256 {
+            fs::rename(&partial, dest).map_err(|e| format!("파일 이동 실패: {e}"))
+        } else {
+            Err(format!(
+                "내려받은 Wine의 SHA-256이 다릅니다.\n  기대: {expected_sha256}\n  실제: {actual}"
+            ))
+        }
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
+/// `url`을 `dest`에 받아 적고 내용의 SHA-256을 돌려준다.
+fn fetch(url: &str, dest: &Path, report: &mut Reporter) -> Result<String> {
+    report.step("Wine 내려받기를 시작하는 중...")?;
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(30))
         .timeout_read(Duration::from_secs(60))
@@ -118,8 +138,7 @@ fn download(url: &str, dest: &Path, expected_sha256: &str) -> Result<()> {
     let total: Option<u64> = response.header("Content-Length").and_then(|v| v.parse().ok());
     let mut reader = response.into_reader();
 
-    let partial = dest.with_extension("part");
-    let mut file = File::create(&partial).map_err(|e| format!("파일 생성 실패: {e}"))?;
+    let mut file = File::create(dest).map_err(|e| format!("파일 생성 실패: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 256 * 1024];
     let mut done = 0u64;
@@ -132,31 +151,13 @@ fn download(url: &str, dest: &Path, expected_sha256: &str) -> Result<()> {
         file.write_all(&buffer[..n]).map_err(|e| format!("파일 쓰기 실패: {e}"))?;
         hasher.update(&buffer[..n]);
         done += n as u64;
-        let step = done / (4 * 1024 * 1024);
+        let step = done >> 20;
         if step != shown {
             shown = step;
-            match total {
-                Some(total) if total > 0 => eprint!(
-                    "\rWine 내려받는 중... {}% ({}/{} MB)",
-                    done * 100 / total,
-                    done >> 20,
-                    total >> 20
-                ),
-                _ => eprint!("\rWine 내려받는 중... {} MB", done >> 20),
-            }
+            report.download("Wine", done, total)?;
         }
     }
-    eprintln!("\rWine 내려받기 완료 ({} MB)                    ", done >> 20);
-    drop(file);
-
-    let actual = format!("{:x}", hasher.finalize());
-    if actual != expected_sha256 {
-        let _ = fs::remove_file(&partial);
-        return Err(format!(
-            "내려받은 Wine의 SHA-256이 다릅니다.\n  기대: {expected_sha256}\n  실제: {actual}"
-        ));
-    }
-    fs::rename(&partial, dest).map_err(|e| format!("파일 이동 실패: {e}"))
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn extract(archive: &Path, dest: &Path) -> Result<()> {

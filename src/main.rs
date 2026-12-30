@@ -7,20 +7,24 @@ mod clipboard;
 mod crash;
 mod desktop;
 mod doctor;
+mod gui;
 mod installer;
 mod korean;
 mod paths;
 mod prefix;
+mod report;
 mod run;
 mod screenshot;
 mod session;
 mod wine;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use gui::{Answer, ProgressDialog};
 use paths::Paths;
+use report::{CANCELLED, Reporter};
 use session::Session;
 use wine::Wine;
 
@@ -30,8 +34,10 @@ const USAGE: &str = "\
 Ubuntu 26.04용 카카오톡 런처 (비공식)
 
 사용법:
+  kakaotalk-ubuntu            설치되어 있으면 카카오톡을 실행합니다. 아니면 설치 파일을
+                              고르는 창을 열고, 설치가 끝나면 바로 실행합니다.
   kakaotalk-ubuntu install <KakaoTalk_Setup.exe> [--silent]
-        카카오톡을 설치합니다. Wine과 한글 환경은 자동으로 준비합니다.
+        터미널에서 설치합니다. Wine과 한글 환경은 자동으로 준비합니다.
         --silent  설치 화면 없이 설치합니다.
   kakaotalk-ubuntu run        카카오톡을 실행합니다. 비정상 종료되면 다시 실행합니다.
   kakaotalk-ubuntu stop       카카오톡을 종료합니다.
@@ -50,7 +56,8 @@ fn main() -> ExitCode {
         Some("doctor") => doctor::report(),
         Some("screenshot") => screenshot::command(),
         Some("uninstall") => uninstall(&args[1..]),
-        Some("help" | "--help" | "-h") | None => {
+        None => start(),
+        Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
             Ok(())
         }
@@ -92,50 +99,104 @@ fn install(args: &[String]) -> Result<()> {
         eprintln!("경고: {os} 은(는) 확인된 환경이 아닙니다. 이 런처는 Ubuntu 26.04에서만 확인했습니다.");
     }
 
-    let info = installer::inspect(&setup)?;
-    println!("설치 파일: {} ({} MB)", setup.display(), info.size >> 20);
-    println!("  SHA-256: {}", info.sha256);
-
-    let paths = Paths::new()?;
-    let wine = Wine::ensure(&paths)?;
-    println!("Wine: {}", wine.version().unwrap_or_else(|| wine.root.display().to_string()));
-
-    let session = Session::open(paths, wine);
-    if session.server_running() {
-        return Err("카카오톡이 실행 중입니다. 먼저 종료하세요: kakaotalk-ubuntu stop".into());
-    }
-
-    let fonts = korean::detect_fonts();
-    match &session.locale_error {
-        None => println!("한국어 로케일: 준비됨"),
-        Some(error) => eprintln!("경고: {error}\n  해결: sudo locale-gen ko_KR.UTF-8"),
-    }
-    match &fonts {
-        Some(fonts) => println!("한글 글꼴: {}", fonts.sans),
-        None => eprintln!("경고: 한글 글꼴이 없어 글자가 네모로 보일 수 있습니다.\n  해결: sudo apt install fonts-noto-cjk"),
-    }
-    match &session.xmodifiers {
-        Some(value) => println!("입력기: {value}"),
-        None => eprintln!("경고: 실행 중인 입력기를 찾지 못했습니다. 한글을 입력할 수 없습니다."),
-    }
-
-    prefix::ensure(&session)?;
-    prefix::apply_tweaks(&session, fonts.as_ref())?;
-    prefix::link_fonts(&session, fonts.as_ref());
-
-    println!("카카오톡을 설치하는 중...");
-    installer::run_setup(&session, &setup, silent)?;
-    let exe = installer::find_app(&session.paths.prefix()).ok_or_else(|| {
-        format!(
-            "설치가 끝났지만 카카오톡 실행 파일을 찾지 못했습니다. 로그: {}",
-            session.paths.log().display()
-        )
-    })?;
-    desktop::integrate(&session.paths, &exe)?;
-
+    let exe = installer::install(&setup, silent, &mut Reporter::terminal())?;
     println!("설치 완료: {}", exe.display());
-    println!("실행: kakaotalk-ubuntu run  (또는 앱 메뉴의 카카오톡)");
+    println!("실행: kakaotalk-ubuntu  (또는 앱 메뉴의 카카오톡)");
     Ok(())
+}
+
+/// 인자 없이 실행했을 때. 설치되어 있으면 실행하고, 아니면 설치 파일을 고르는 창을 띄운다.
+fn start() -> Result<()> {
+    let paths = Paths::new()?;
+    if Wine::locate(&paths).is_some() && installer::find_app(&paths.prefix()).is_some() {
+        return run::run();
+    }
+    if !gui::available() {
+        print!("{USAGE}");
+        return Err("카카오톡이 설치되어 있지 않고, 설치 창을 띄울 수 없습니다 (그래픽 세션이 아니거나 \
+                    zenity가 없습니다). 위의 install 명령으로 설치하세요."
+            .into());
+    }
+    match install_with_dialogs(&paths) {
+        Ok(true) => run::run(),
+        Ok(false) => Ok(()),
+        Err(error) => {
+            gui::error(&error);
+            Err(error)
+        }
+    }
+}
+
+/// 창으로 설치 파일을 고르게 하고 설치한다. 설치했으면 true, 사용자가 그만뒀으면 false.
+fn install_with_dialogs(paths: &Paths) -> Result<bool> {
+    // 내려받기 폴더에 설치 파일이 이미 있으면 고르는 수고 없이 바로 쓸 수 있게 한다.
+    let downloads = gui::downloads_dir(&paths.home);
+    let found = gui::newest_setup(&downloads)
+        .and_then(|path| installer::inspect(&path).ok().map(|info| (path, info)));
+
+    let mut intro = String::from("카카오톡이 아직 설치되어 있지 않습니다.\n\n");
+    match &found {
+        Some((path, info)) => {
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+            let modified = date(&["-r", &path.to_string_lossy(), "+%F %R"]);
+            intro.push_str(&format!(
+                "내려받기 폴더에서 카카오톡 설치 파일을 찾았습니다.\n\n    {name}\n    {} MB, {modified}\n\n\
+                 이 파일로 설치할까요?",
+                info.size >> 20
+            ));
+        }
+        None => intro.push_str(
+            "카카오톡 공식 사이트에서 받은 Windows용 설치 파일(KakaoTalk_Setup.exe)을 골라 주세요.",
+        ),
+    }
+    intro.push_str(
+        "\n\nWine과 한글 환경은 자동으로 준비합니다. 처음 설치는 Wine을 내려받느라(약 83MB) \
+         몇 분 걸릴 수 있습니다.",
+    );
+    let (supported, os) = doctor::supported_os();
+    if !supported {
+        intro.push_str(&format!(
+            "\n\n주의: {os} 은(는) 확인된 환경이 아닙니다. 이 런처는 Ubuntu 26.04에서만 확인했습니다."
+        ));
+    }
+    let answer = match &found {
+        Some(_) => gui::ask(&intro, "이 파일로 설치", Some("다른 파일 고르기"), "닫기"),
+        None => gui::ask(&intro, "설치 파일 고르기", None, "닫기"),
+    };
+    let setup = match (answer, found) {
+        (Answer::Cancel, _) => return Ok(false),
+        (Answer::Ok, Some((path, _))) => path,
+        _ => {
+            let mut folder = downloads.is_dir().then_some(downloads);
+            loop {
+                let Some(picked) = gui::pick_setup(folder.as_deref())? else {
+                    return Ok(false);
+                };
+                match installer::inspect(&picked) {
+                    Ok(_) => break picked,
+                    // 잘못 골랐으면 이유를 알려 주고 같은 폴더에서 다시 고르게 한다.
+                    Err(error) => {
+                        gui::error(&error);
+                        folder = picked.parent().map(Path::to_path_buf);
+                    }
+                }
+            }
+        }
+    };
+
+    let mut report = Reporter::with_dialog(ProgressDialog::open("설치를 준비하는 중...")?);
+    let result = installer::install(&setup, true, &mut report);
+    let warnings = report.finish();
+    match result {
+        Ok(_) => {
+            if !warnings.is_empty() {
+                gui::warning(&warnings.join("\n\n"));
+            }
+            Ok(true)
+        }
+        Err(error) if error == CANCELLED => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn stop() -> Result<()> {

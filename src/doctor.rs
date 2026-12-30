@@ -103,6 +103,16 @@ pub fn report() -> Result<()> {
     );
     println!("       세션: {}", env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "알 수 없음".into()));
     println!("       DPI: {}", korean::detect_dpi());
+    let dialogs = crate::gui::available();
+    check(
+        dialogs,
+        "설치 창",
+        if dialogs {
+            "zenity 있음".into()
+        } else {
+            "설치 파일을 고르는 창을 띄울 수 없습니다. (터미널의 install 명령은 그대로 됩니다)\n       해결: sudo apt install zenity".into()
+        },
+    );
     let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     if desktop.contains("GNOME") {
         let enabled = Command::new("gnome-extensions")

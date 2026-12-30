@@ -5,12 +5,14 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::korean::{self, LOCALE, Locale};
+use crate::Result;
 use crate::paths::Paths;
+use crate::report::Reporter;
 use crate::wine::Wine;
 
 pub struct Session {
@@ -71,6 +73,24 @@ impl Session {
         self.apply_env(&mut cmd);
         cmd.stdin(Stdio::null()).stdout(self.log_stdio()).stderr(self.log_stdio());
         cmd
+    }
+
+    /// 명령을 실행하고 끝나기를 기다린다. 그동안 진행 창에서 취소하면 프리픽스의 프로그램을
+    /// 모두 끝내고 취소 오류를 돌려준다.
+    pub fn wait(&self, cmd: &mut Command, report: &mut Reporter) -> Result<ExitStatus> {
+        let mut child = cmd.spawn().map_err(|e| format!("Wine 실행 실패: {e}"))?;
+        loop {
+            if let Some(status) = child.try_wait().map_err(|e| format!("Wine 대기 실패: {e}"))? {
+                return Ok(status);
+            }
+            if let Err(cancelled) = report.check() {
+                let _ = child.kill();
+                let _ = child.wait();
+                self.kill();
+                return Err(cancelled);
+            }
+            sleep(Duration::from_millis(200));
+        }
     }
 
     fn wineserver(&self) -> Command {

@@ -30,8 +30,8 @@ const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
 
 pub fn run() -> Result<()> {
     let paths = Paths::new()?;
-    let not_installed =
-        "카카오톡이 설치되어 있지 않습니다. 먼저 실행하세요: kakaotalk-ubuntu install <KakaoTalk_Setup.exe>";
+    let not_installed = "카카오톡이 설치되어 있지 않습니다. 인자 없이 kakaotalk-ubuntu 를 실행해 설치 파일을 \
+                         고르거나, kakaotalk-ubuntu install <KakaoTalk_Setup.exe> 로 설치하세요.";
     let wine = Wine::locate(&paths).ok_or(not_installed)?;
     // 한글 입력에 필요한 XIM 서버가 없으면 먼저 되살린다. 이미 떠 있는 카카오톡에도 적용된다.
     let xim_note = korean::revive_xim();

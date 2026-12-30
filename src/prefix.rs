@@ -5,24 +5,31 @@ use std::os::unix::fs::symlink;
 
 use crate::Result;
 use crate::korean::{self, Fonts};
+use crate::report::Reporter;
 use crate::session::Session;
 
 /// 레지스트리 설정 내용을 바꾸면 올린다. 기존 프리픽스에도 다시 적용된다.
 const TWEAKS_VERSION: u32 = 1;
 
 /// 프리픽스가 없으면 만든다.
-pub fn ensure(session: &Session) -> Result<()> {
+pub fn ensure(session: &Session, report: &mut Reporter) -> Result<()> {
     let prefix = session.paths.prefix();
     if prefix.join("system.reg").is_file() {
         return Ok(());
     }
     fs::create_dir_all(&session.paths.data).map_err(|e| format!("데이터 폴더 생성 실패: {e}"))?;
-    eprintln!("Wine 프리픽스를 만드는 중... (처음 한 번, 1분 정도 걸릴 수 있습니다)");
-    let status = session
-        .wine()
-        .args(["wineboot", "-u"])
-        .status()
-        .map_err(|e| format!("wineboot 실행 실패: {e}"))?;
+    // 새 프리픽스에는 글꼴·화면 설정을 처음부터 다시 적용해야 한다. 이전 프리픽스에 적용했다는
+    // 기록이 남아 있으면 건너뛰게 되어 한글이 네모로 나온다.
+    let _ = fs::remove_file(session.paths.tweaks_stamp());
+    report.step("Wine 프리픽스를 만드는 중... (처음 한 번, 1분 정도 걸릴 수 있습니다)")?;
+    let status = match session.wait(session.wine().args(["wineboot", "-u"]), report) {
+        Ok(status) => status,
+        Err(cancelled) => {
+            // 여기까지 왔다면 완성된 프리픽스가 없었다. 만들다 만 것은 다음 설치를 위해 지운다.
+            let _ = fs::remove_dir_all(&prefix);
+            return Err(cancelled);
+        }
+    };
     session.wait_server();
     if !status.success() || !prefix.join("system.reg").is_file() {
         return Err(format!(
