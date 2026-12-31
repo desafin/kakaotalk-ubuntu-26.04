@@ -54,7 +54,7 @@ impl Paths {
     }
 
     pub fn icon(&self) -> PathBuf {
-        self.data.join("kakaotalk.png")
+        self.data.join("icon.svg")
     }
 
     pub fn tweaks_stamp(&self) -> PathBuf {
